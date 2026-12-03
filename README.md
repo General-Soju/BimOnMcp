@@ -104,6 +104,14 @@ restart the selected Claude / Codex app.
 | AutoCAD bundle | `%AppData%\Autodesk\ApplicationPlugins\BimOnAcadPlugin.bundle\` |
 | AI client config | Claude Desktop JSON + Claude Code `~\.claude.json` + Codex `~\.codex\config.toml` (selected clients, existing settings preserved) |
 
+### Open the AutoCAD palette
+
+In AutoCAD (including Electrical), open a drawing and enter **`BIMONAI`** at the command line. The command is **not `BIMON`**. The current plugin does not add a ribbon button, and the **BimOn AI Scripts** palette is initially hidden. Run `BIMONAI` again to toggle it closed/open.
+
+If `BIMONAI` is unknown or the palette does not appear, follow the [AutoCAD loading diagnostics](INSTALL_GUIDE.md#autocad-loading-diagnostics). A green connection indicator means that instance is the active MCP target; it does not by itself prove an AI-to-MCP request succeeded.
+
+On 2026-12-03, an AutoCAD Electrical 2027 installation was checked directly: after the user approved the DLL prompt, `BIMONAI` opened the palette and repeated execution toggled it successfully. This was a **plugin/UI check**, not an end-to-end MCP test or a reproduction of the reporter's exact v1.0.0 environment. See [issue #1](https://github.com/General-Soju/BimOnMcp/issues/1).
+
 ## Manual MCP registration (if it didn't auto-register)
 
 First run **Start > BimOn AI > Repair MCP registration**, then restart your Claude / local Codex app. See [installation and diagnostics](INSTALL_GUIDE.md). This does not register ordinary ChatGPT chats.

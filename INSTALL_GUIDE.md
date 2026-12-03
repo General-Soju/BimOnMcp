@@ -27,7 +27,9 @@ For a read-only diagnostic, run the installed bridge with `--register-clients --
 
 ## Verify
 - In the supported Claude / local Codex client, the tools `BimOn-Revit`, `BimOn-Navisworks`, `BimOn-AutoCAD` should be available.
-- Open the host (e.g. Revit) → **Add-Ins ▸ BimOn** → the **BimOn AI Scripts** palette opens.
+- **Revit:** open a document, then **Add-Ins ▸ BimOn**.
+- **Navisworks:** use **Tool Add-ins** to open BimOn.
+- **AutoCAD / Electrical:** open a drawing and enter **`BIMONAI`** at the command line. There is no BimOn ribbon button in the current plugin. The palette starts hidden; `BIMONAI` toggles it open/closed. `BIMON` is not a registered command.
 - In the palette, the top bar shows connection status; click **연결 / Connect** to make that instance the MCP target.
 - Ask the AI client, e.g. *“Revit 문서 제목 알려줘”* or *“list all windows”*.
 
@@ -66,4 +68,20 @@ Control Panel ▸ Programs ▸ **BimOn MCP** ▸ Uninstall. Remove the MCP entri
 - **Tools absent in ordinary ChatGPT** → this connection route is not provided; see the support notice above.
 - **Tools not showing in a supported client** → run the repair action and restart Claude / Codex; confirm the config has the BimOn entries and the bridge path is correct.
 - **“not running / not connected”** → open the host and click **Connect** in the BimOn palette.
-- **AutoCAD plugin not loading** → ensure no stale bundle in `%ProgramData%\Autodesk\ApplicationPlugins` (the installer removes it).
+- **AutoCAD plugin not loading / palette missing** → follow the diagnostics below before treating this as a compatibility failure.
+
+### AutoCAD loading diagnostics
+
+1. Open a drawing and enter **`BIMONAI`**. Do not use `BIMON` or rely on a ribbon button appearing.
+2. If `BIMONAI` is an unknown command, run **`NETLOAD`** and select the installed assembly:
+   ```text
+   %APPDATA%\Autodesk\ApplicationPlugins\BimOnAcadPlugin.bundle\Contents\BimOnAcadPlugin.dll
+   ```
+   Expand `%APPDATA%` to your Windows user's actual path if needed. Load the DLL from its installed bundle with its dependencies; do not copy the DLL elsewhere on its own. Review any security prompt and approve loading only if you recognize and trust the installed file. Disabling AutoCAD security is not required by these instructions.
+3. Retry `BIMONAI`. If it fails, open **F2 command history** and record the exact loader/command error. Include your AutoCAD product (e.g. Electrical), year/build, BimOn installer version and DLL location when reporting the issue. Redact unrelated drawing paths or personal data.
+4. If the command is recognized but no palette appears, report that separately: it may be a palette initialization problem. A missing ribbon button alone is expected for the current implementation.
+5. If the palette opens but AI calls fail, check the AI client's MCP registration and the palette's active target. The green connection indicator alone does not verify a completed MCP request.
+
+If duplicate installations are suspected, inspect the bundle locations under `%APPDATA%` and `%PROGRAMDATA%\Autodesk\ApplicationPlugins`; include the paths in your report before removing files. The current installer has cleanup for the older ProgramData BimOn bundle.
+
+The 2026-12-03 Electrical 2027 check confirmed loading and palette toggling after user approval. It did not reproduce the reporter's exact v1.0.0 installation or verify an end-to-end AI/MCP request. [Issue #1](https://github.com/General-Soju/BimOnMcp/issues/1).
