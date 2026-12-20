@@ -106,7 +106,7 @@ namespace BimOnMcpShared
                     if (value.StartsWith("[Error]", StringComparison.OrdinalIgnoreCase) || value.StartsWith("[오류]") || value.StartsWith("❌"))
                         throw new JobException("OPERATION_FAILED", value);
                     return value;
-                });
+                }, structured ? "submit_job" : tool, (bool?)request["bimonTest"], seconds);
                 WakeRequested?.Invoke();
                 if (!structured && !job.IsTerminal)
                     await Task.WhenAny(Jobs.Completion(job.JobId), Task.Delay(25000, ct)).ConfigureAwait(false);

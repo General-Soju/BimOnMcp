@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -18,79 +18,100 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using AcApp = Autodesk.AutoCAD.ApplicationServices.Application;
 
-[assembly: ExtensionApplication(typeof(BimOnAcadPlugin.AcadApp))]
-
 namespace BimOnAcadPlugin
 {
-    public partial class AcadApp : IExtensionApplication
+    public partial class AcadApp
     {
         private const string PIPE_NAME = "BimOnAcadPipe";
         private const string HOST      = "AutoCAD";
 
-        private static ScriptStorageService    _storage = new();
+        private static ScriptStorageService    _storage = null!;
         private static CancellationTokenSource _cts     = new();
         private static PaletteSet?             _paletteSet;
         private static ScriptPaletteContent?   _palette;
 
-        public void Initialize()
+        public static void Initialize()
         {
-            _storage = new ScriptStorageService();
-            _cts     = new CancellationTokenSource();
-
-            // ① Pipe 서버 최우선 시작 (팔레트 오류와 무관하게 MCP 연결 보장)
-            //    다중 인스턴스 관리: 고유 파이프명 + 활성 레지스트리 등록
-            StartJobs();
-
-            // ② 팔레트 등록은 AutoCAD 완전 초기화 후 Idle 이벤트에서 수행
-            AcApp.Idle += OnFirstIdle;
+            try
+            {
+                _storage = new ScriptStorageService();
+                _cts = new CancellationTokenSource();
+                StartJobs();
+                AcApp.Idle += OnFirstIdle;
+            }
+            catch
+            {
+                // A partially started service must not survive a failed initialization.
+                try { Terminate(); }
+                catch (System.Exception cleanupError) { AcadDiagnostics.Log.Error("initialize.cleanup", cleanupError); }
+                throw;
+            }
         }
 
-        public void Terminate()
+        public static void Terminate()
         {
+            AcApp.Idle -= OnFirstIdle;
             AcApp.Idle -= OnJobIdle;
-            _jobs?.Dispose();
-            HostRegistry.Current?.Shutdown();
             _cts.Cancel();
+            try { _jobs?.Dispose(); }
+            catch (System.Exception ex) { AcadDiagnostics.Log.Error("terminate.jobs", ex); }
+            _jobs = null;
+            try { HostRegistry.Current?.Shutdown(); }
+            catch (System.Exception ex) { AcadDiagnostics.Log.Error("terminate.registry", ex); }
+            try { _paletteSet?.Dispose(); }
+            catch (System.Exception ex) { AcadDiagnostics.Log.Error("terminate.palette", ex); }
+            _paletteSet = null;
+            _palette = null;
         }
 
         private static void OnFirstIdle(object? sender, EventArgs e)
         {
             AcApp.Idle -= OnFirstIdle;
-            try { RegisterPalette(); }
-            catch (System.Exception ex)
-            {
-                System.Diagnostics.Debug.WriteLine($"[BimOnAcad] RegisterPalette 오류: {ex}");
-            }
+            AcadBootstrap.Run("palette.initialize", RegisterPalette);
         }
 
         private static void RegisterPalette()
         {
-            _paletteSet = new PaletteSet("BimOn AI Scripts",
-                new Guid("A1B2C3D4-E5F6-7890-ABCD-EF0000000003"));
-
-            var (storage, host, exec) = GetPaletteArgs();
-            _palette = new ScriptPaletteContent(storage, host, exec, HostRegistry.Current);
-            var elementHost = new ElementHost { Child = _palette, Dock = System.Windows.Forms.DockStyle.Fill };
-            _paletteSet.Add("Scripts", elementHost);
-            _paletteSet.Visible = false;
+            if (_paletteSet != null) return;
+            PaletteSet? candidate = null;
+            ElementHost? elementHost = null;
+            ScriptPaletteContent? content = null;
+            try
+            {
+                candidate = new PaletteSet("BimOn AI Scripts",
+                    new Guid("A1B2C3D4-E5F6-7890-ABCD-EF0000000003"));
+                var (storage, host, exec) = GetPaletteArgs();
+                content = new ScriptPaletteContent(storage, host, exec, HostRegistry.Current);
+                elementHost = new ElementHost { Child = content, Dock = System.Windows.Forms.DockStyle.Fill };
+                candidate.Add("Scripts", elementHost);
+                candidate.Visible = false;
+                // Publish only a fully constructed palette; the next command can retry after failure.
+                _palette = content;
+                _paletteSet = candidate;
+            }
+            catch
+            {
+                // Stop the shared control's timer/subscription even if it never reached the visual tree.
+                try { content?.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent)); } catch { }
+                try { elementHost?.Dispose(); } catch { }
+                try { candidate?.Dispose(); } catch { }
+                throw;
+            }
         }
 
-        // ── 리본 버튼 명령 ───────────────────────────────────────────
-        [CommandMethod("BIMONAI")]
         public static void OpenPalette()
         {
-            // 팔레트가 없으면 그 자리에서 생성 (Idle 이벤트보다 늦게 실행될 수도 있음)
-            if (_paletteSet == null)
-            {
-                try { RegisterPalette(); }
-                catch (System.Exception ex)
-                {
-                    System.Diagnostics.Debug.WriteLine($"[BimOnAcad] RegisterPalette 오류: {ex}");
-                    return;
-                }
-            }
+            if (_paletteSet == null) RegisterPalette();
             _paletteSet!.Visible = !_paletteSet.Visible;
+            AcadDiagnostics.Log.Info("palette.visible", _paletteSet.Visible.ToString());
         }
+
+        internal static string DiagnosticState() =>
+            $"AutoCAD API: {typeof(Document).Assembly.GetName().Version}\n" +
+            $"Palette created: {_paletteSet != null}; visible: {_paletteSet?.Visible ?? false}\n" +
+            $"Active MCP target: {HostRegistry.Current?.IsConnected ?? false}\n" +
+            $"Job service created: {_jobs != null}; main pipe task: {_mainPipeTask?.Status}; control pipe task: {_controlPipeTask?.Status}\n" +
+            "Target selection and task state do not prove an end-to-end MCP request succeeded.";
 
         // ── 요청 라우팅 ───────────────────────────────────────────────
         private static async Task<string> Dispatch(JObject req, CancellationToken ct)
@@ -333,6 +354,18 @@ namespace BimOnAcadPlugin
             };
             if (!ok) return $"[Error] Unsupported property or invalid value: '{property}'";
             tr.Commit();
+            JobDiagnostics.Readback(() =>
+            {
+                using var read = db.TransactionManager.StartTransaction();
+                var actual = read.GetObject(objId, OpenMode.ForRead) as Entity;
+                return actual != null && (property.ToLowerInvariant() switch
+                {
+                    "layer" => string.Equals(actual.Layer, value, StringComparison.OrdinalIgnoreCase),
+                    "color" => short.TryParse(value, out short index) && actual.ColorIndex == index,
+                    "linetype" => string.Equals(actual.Linetype, value, StringComparison.OrdinalIgnoreCase),
+                    _ => false
+                });
+            });
             return $"[{handleStr}] {property} = {value} updated";
         }
 
@@ -381,7 +414,27 @@ namespace BimOnAcadPlugin
                 ["ed"]       = doc.Editor,
                 ["app"]      = AcApp.DocumentManager,
             };
-            return ScriptExecutor.FormatResult(ScriptExecutor.Execute(code, vars));
+            // Host thread only. A different owner may have an open transaction.
+            // Never commit, abort or dispose arbitrary entries on the transaction stack.
+            var manager = db.TransactionManager;
+            var before = manager.NumberOfActiveTransactions;
+            var trace = JobDiagnostics.Current;
+            if (trace != null) trace.TransactionsBefore = before;
+            var result = ScriptExecutor.Execute(code, vars);
+            try
+            {
+                int after = manager.NumberOfActiveTransactions;
+                if (trace != null) trace.TransactionsAfter = after;
+                if (before != after)
+                    throw new JobException("OUTCOME_UNCERTAIN", $"Transaction count changed from {before} to {after}. Check the drawing and script cleanup before retrying.");
+            }
+            catch (JobException) { throw; }
+            catch (System.Exception ex)
+            {
+                trace?.Failure(ex, "transaction_check");
+                throw new JobException("OUTCOME_UNCERTAIN", "Transaction state unavailable after script. Inspect drawing before retrying.");
+            }
+            return ScriptExecutor.FormatResult(result);
         }
 
         private static string HandleListScripts(string? keyword)

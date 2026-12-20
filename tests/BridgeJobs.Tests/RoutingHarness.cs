@@ -25,6 +25,11 @@ namespace BimOnRevitPlugin
         internal static string Instance => _session.InstanceId;
         internal static string ActiveDoc => _session.CaptureTarget(null);
         internal Task<string> Call(JObject request) => HandleRequest(request, CancellationToken.None);
+        internal Autodesk.Revit.UI.Events.IdlingEventArgs Idle(UIApplication app)
+        {
+            var args = new Autodesk.Revit.UI.Events.IdlingEventArgs();
+            OnIdling(app, args); return args;
+        }
         internal static void Pump(UIApplication app) => _handler!.Execute(app);
         private Task<string> Dispatch(JObject request, CancellationToken ct)
         {

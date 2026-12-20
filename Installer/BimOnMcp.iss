@@ -5,7 +5,7 @@
 ; ============================================================
 
 #define MyAppName      "BimOn MCP"
-#define MyAppVersion   "1.1.4"
+#define MyAppVersion   "1.2.0"
 #define MyAppPublisher "JungGeun Park (General Soju)"
 #define MyAppURL       "https://www.youtube.com/@GeneralSoju"
 #define MyAppSupport   "https://github.com/General-Soju/BimOnMcp"

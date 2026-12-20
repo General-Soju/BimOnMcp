@@ -18,6 +18,18 @@ internal static class BridgeTests
     { try { run(); } catch (Exception ex) { Check(ex.Message.StartsWith(prefix), ex.Message); return; } throw new Exception("Expected " + prefix); }
     static void Main()
     {
+        Case("tracked fixed query preserves pinned job and rejects invalid tracking options", () => {
+            var a=new JObject{["targetInstanceId"]="1-100",["documentId"]="doc",["criteria"]=new JObject{["buildingMode"]="project"},["async"]=true,["idempotencyKey"]="read-one",["startDeadlineSeconds"]=60};
+            var t=RevitQuery.Translate("get_query_options",a);var c=t["arguments"]!;
+            Check(t["name"]!.ToString()=="submit_job" && c["operation"]!.ToString()=="execute_script","not a tracked fixed read");
+            Check(c["targetInstanceId"]!.ToString()=="1-100"&&c["documentId"]!.ToString()=="doc"&&c["idempotencyKey"]!.ToString()=="read-one","identity changed");
+            Check(c["arguments"]!["transactionMode"]!.ToString()=="manual"&&c["arguments"]!["code"]!=null,"fixed implementation missing");
+            Check(JToken.DeepEquals(t,RevitQuery.Translate("get_query_options",a)),"same-key retransmission changed payload");
+            a["startDeadlineSeconds"]=301;Reject(()=>RevitQuery.Translate("get_query_options",a),"INVALID_QUERY");a["startDeadlineSeconds"]=60;
+            a.Remove("idempotencyKey");Reject(()=>RevitQuery.Translate("get_query_options",a),"INVALID_QUERY");a["async"]=false;
+            Reject(()=>RevitQuery.Translate("get_query_options",a),"INVALID_QUERY");a.Remove("startDeadlineSeconds");
+            Check(RevitQuery.Translate("get_query_options",a)["name"]!.ToString()=="execute_script","legacy behavior changed");
+        });
         Case("conditional query accepts data only and pins script execution", () => {
             var value = "601동\"\nraise Exception('injection')";
             var args = new JObject { ["targetInstanceId"] = "1-100", ["documentId"] = "doc", ["criteria"] = new JObject {
@@ -169,6 +181,15 @@ internal static class BridgeTests
             ui.Application.Documents.Remove(copy); copy.IsValidObject = false;
             session.Refresh(ui); Check(session.CaptureTarget(null) == id, "active identity changed after copy closure");
             Check(session.ValidateTarget(ui,id) == active, "remaining document became inaccessible");
+        });
+        Case("Revit idle requests continuation only for pending work; one event drains burst", () =>
+        {
+            var ui = Host(); RevitApp.Reset(ui); var host = new RevitApp();
+            Check(!host.Idle(ui).RaisedWithoutDelay, "empty queue forces busy idle");
+            for (int i = 0; i < 3; i++) host.Call(Submit("burst-" + i, "read")).GetAwaiter().GetResult();
+            Check(host.Idle(ui).RaisedWithoutDelay, "pending queue loses idle continuation");
+            RevitApp.Pump(ui);
+            Check(RevitApp.Writes == 3 && !host.Idle(ui).RaisedWithoutDelay, "single event stranded burst or kept idle busy");
         });
         Case("real request routing: submit, deduplicate, poll, execute and retrieve", () =>
         {

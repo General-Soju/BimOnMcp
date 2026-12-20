@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Diagnostics;
 using System.Text;
 
 namespace BimOnMcpShared
@@ -26,9 +27,15 @@ namespace BimOnMcpShared
             string? preamble  = null)
         {
             var result = new ScriptResult();
+            var trace = JobDiagnostics.Current;
+            var timer = Stopwatch.StartNew();
+            string phase = "engine";
             try
             {
                 var engine = IronPython.Hosting.Python.CreateEngine();
+                if (trace != null) trace.EngineMs = timer.Elapsed.TotalMilliseconds;
+                timer.Restart();
+                phase = "setup";
 
                 // StdLib 경로 등록
                 var paths = engine.GetSearchPaths();
@@ -95,7 +102,12 @@ namespace BimOnMcpShared
                 if (!string.IsNullOrEmpty(preamble))
                     engine.Execute(preamble, scope);
 
-                engine.Execute(code, scope);
+                if (trace != null) trace.SetupMs = timer.Elapsed.TotalMilliseconds;
+                timer.Restart();
+                phase = "script";
+                try { engine.Execute(code, scope); }
+                finally { if (trace != null) trace.ScriptMs = timer.Elapsed.TotalMilliseconds; }
+                phase = "output";
                 engine.Execute("_out=_cap.getvalue()", scope);
 
                 scope.TryGetVariable("_out",    out object? outObj);
@@ -107,6 +119,7 @@ namespace BimOnMcpShared
             }
             catch (Exception ex)
             {
+                trace?.Failure(ex, phase);
                 result.Success = false;
                 // 전체 예외 체인 보고 — "Error" 같은 무의미한 메시지만으로는
                 // 런타임(.NET 10 등) 비호환 문제를 진단할 수 없음

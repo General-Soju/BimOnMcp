@@ -35,4 +35,4 @@ namespace Autodesk.Revit.UI
         public string VersionBuild => "test";
     }
 }
-namespace Autodesk.Revit.UI.Events { public class IdlingEventArgs : System.EventArgs { } }
+namespace Autodesk.Revit.UI.Events { public class IdlingEventArgs : System.EventArgs { public bool RaisedWithoutDelay { get; private set; } public void SetRaiseWithoutDelay() => RaisedWithoutDelay = true; } }

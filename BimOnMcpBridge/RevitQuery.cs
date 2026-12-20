@@ -14,8 +14,13 @@ namespace BimOnMcpBridge
         internal static bool IsTool(string name) => name == "get_query_options" || name == "query_elements";
         internal static JObject Translate(string name, JObject args)
         {
-            var allowed = new[] { "targetInstanceId", "documentId", "criteria", "elementIds" };
+            var allowed = new[] { "targetInstanceId", "documentId", "criteria", "elementIds", "async", "idempotencyKey", "startDeadlineSeconds" };
             if (!IsTool(name) || args.Properties().Any(p => !allowed.Contains(p.Name))) throw new ArgumentException("INVALID_QUERY: Unknown argument.");
+            if (args["async"] != null && args["async"]!.Type != JTokenType.Boolean) throw new ArgumentException("INVALID_QUERY: async must be boolean.");
+            bool tracked = (bool?)args["async"] == true;
+            if (!tracked && (args["idempotencyKey"] != null || args["startDeadlineSeconds"] != null)) throw new ArgumentException("INVALID_QUERY: Tracking options require async=true.");
+            if (tracked && (args["idempotencyKey"]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string?)args["idempotencyKey"]) || args["idempotencyKey"]!.ToString().Length > 128)) throw new ArgumentException("INVALID_QUERY: async requires an idempotencyKey of 1..128 characters.");
+            if (args["startDeadlineSeconds"] != null && (args["startDeadlineSeconds"]!.Type != JTokenType.Integer || args["startDeadlineSeconds"]!.Value<long>() < 1 || args["startDeadlineSeconds"]!.Value<long>() > 300)) throw new ArgumentException("INVALID_QUERY: startDeadlineSeconds must be 1..300.");
             foreach (var field in new[] { "targetInstanceId", "documentId" })
                 if (args[field]?.Type != JTokenType.String || string.IsNullOrWhiteSpace((string?)args[field])) throw new ArgumentException("INVALID_QUERY: Explicit target required.");
             var c = args["criteria"] as JObject ?? throw new ArgumentException("INVALID_QUERY: criteria object required.");
@@ -41,9 +46,16 @@ namespace BimOnMcpBridge
             string encoded = Convert.ToBase64String(Encoding.UTF8.GetBytes(payload.ToString(Formatting.None)));
             using var resource = typeof(RevitQuery).Assembly.GetManifestResourceStream("BimOnMcpBridge.RevitQuery.py") ?? throw new InvalidOperationException("Missing query implementation.");
             using var reader = new StreamReader(resource, Encoding.UTF8);
-            return new JObject { ["name"] = "execute_script", ["arguments"] = new JObject {
+            var translated = new JObject { ["name"] = "execute_script", ["arguments"] = new JObject {
                 ["targetInstanceId"] = args["targetInstanceId"], ["documentId"] = args["documentId"],
                 ["transactionMode"] = "manual", ["code"] = "import base64, json\nq = json.loads(base64.b64decode('" + encoded + "').decode('utf-8'))\n" + reader.ReadToEnd() } };
+            if (!tracked) return translated;
+            var execution = (JObject)translated["arguments"]!;
+            execution.Remove("targetInstanceId"); execution.Remove("documentId");
+            return new JObject { ["name"] = "submit_job", ["arguments"] = new JObject {
+                ["targetInstanceId"] = args["targetInstanceId"], ["documentId"] = args["documentId"],
+                ["idempotencyKey"] = args["idempotencyKey"], ["startDeadlineSeconds"] = args["startDeadlineSeconds"] ?? 60,
+                ["operation"] = "execute_script", ["arguments"] = execution } };
         }
 
         internal static JObject Definition(string name) => new JObject {
@@ -54,6 +66,9 @@ namespace BimOnMcpBridge
             ["inputSchema"] = new JObject { ["type"] = "object", ["additionalProperties"] = false,
                 ["properties"] = new JObject {
                     ["targetInstanceId"] = new JObject { ["type"] = "string" }, ["documentId"] = new JObject { ["type"] = "string" },
+                    ["async"] = new JObject { ["type"] = "boolean", ["description"] = "Optional tracked read: returns a job receipt immediately. Poll get_job; do not resubmit while queued. Default false preserves legacy behavior." },
+                    ["idempotencyKey"] = new JObject { ["type"] = "string", ["minLength"] = 1, ["maxLength"] = 128, ["description"] = "Required for async=true. Same key only for identical query and pinned target." },
+                    ["startDeadlineSeconds"] = new JObject { ["type"] = "integer", ["minimum"] = 1, ["maximum"] = 300, ["description"] = "async=true only: maximum time to START, not finish (default 60s)." },
                     ["criteria"] = new JObject { ["type"] = "object", ["additionalProperties"] = false,
                         ["properties"] = new JObject {
                             ["categoryId"] = new JObject { ["type"] = new JArray("integer", "null"), ["not"] = new JObject { ["const"] = 0 } },

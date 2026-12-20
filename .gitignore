@@ -69,6 +69,10 @@ BimOnFormaExtension/
 push_to_github.ps1
 GitHub_Upload.bat
 
+# Local Studio project metadata and generated reports
+/.agents/BimOnStudio/
+/BimOn-results/
+
 # Python test caches
 __pycache__/
 *.py[cod]

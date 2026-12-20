@@ -294,9 +294,12 @@ namespace BimOnMcpBridge
                 $"Executes IronPython code in the {host} API context. " +
                 $"Pre-injected variables (already in scope, do not reassign from globals): {PreInjectedVars(host)}. " +
                 "Use result = '...' at the end to return a value. " +
-                "Read-only queries run without a transaction. " +
-                "Create/modify operations are automatically wrapped in a transaction " +
-                "unless your code already contains 'Transaction(' — in that case manage it yourself.",
+                (host == "AutoCAD"
+                    ? "A document lock is provided, not an automatic transaction. For database access use db.TransactionManager.StartTransaction(), commit only intended writes and always Dispose in finally. Never close transactions you did not start."
+                    : host == "Navisworks"
+                    ? "No automatic transaction. Follow Navisworks API editing rules. Do not use Revit or AutoCAD transactions."
+                    : "Use transactionMode to choose automatic or manual Revit transactions.") +
+                " Verify changes by reading them back. Success does not imply a disk save.",
                 new[] { ("code","string","IronPython code to execute"), ("timeoutSeconds","integer","Timeout seconds (default 25)") },
                 new[] { "code" }),
 

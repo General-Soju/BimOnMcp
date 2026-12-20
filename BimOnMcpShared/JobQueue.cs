@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace BimOnMcpShared
@@ -9,6 +11,20 @@ namespace BimOnMcpShared
     {
         public string JobId { get; set; } = "";
         public string Operation { get; set; } = "";
+        public string SourceTool { get; set; } = "";
+        public bool? TestRun { get; set; }
+        public DateTime DeadlineUtc { get; set; }
+        public int? StartDeadlineSeconds { get; set; }
+        public double? QueueMs => StartedUtc.HasValue ? (StartedUtc.Value - CreatedUtc).TotalMilliseconds : null;
+        public double? ExecutionMs => FinishedUtc.HasValue && StartedUtc.HasValue ? (FinishedUtc.Value - StartedUtc.Value).TotalMilliseconds : null;
+        public string? ExceptionType { get; set; }
+        public string? FailureStage { get; set; }
+        public int? TransactionsBefore { get; set; }
+        public int? TransactionsAfter { get; set; }
+        public double? EngineMs { get; set; }
+        public double? SetupMs { get; set; }
+        public double? ScriptMs { get; set; }
+        public double? CommitMs { get; set; }
         public string DocumentId { get; set; } = "";
         public string Status { get; set; } = "queued";
         public string? ErrorCode { get; set; }
@@ -21,6 +37,37 @@ namespace BimOnMcpShared
         public string Verification { get; set; } = "not_checked";
         public bool IsTerminal => Status != "queued" && Status != "running";
         internal JobSnapshot Copy() => (JobSnapshot)MemberwiseClone();
+    }
+
+    // One context per invocation. No payloads or Autodesk references are retained.
+    public sealed class JobDiagnostics
+    {
+        internal static readonly AsyncLocal<JobDiagnostics?> Slot = new AsyncLocal<JobDiagnostics?>();
+        public static JobDiagnostics? Current => Slot.Value;
+        public string? ExceptionType, FailureStage;
+        public int? TransactionsBefore, TransactionsAfter;
+        public double? EngineMs, SetupMs, ScriptMs, CommitMs;
+        public string Verification = "not_checked";
+        public void Failure(Exception ex, string stage)
+        {
+            var name = ex.GetBaseException().GetType().Name;
+            ExceptionType = name.Length <= 80 && name.EndsWith("Exception", StringComparison.Ordinal) ? name : "OtherException";
+            FailureStage = stage;
+        }
+        public static void Readback(Func<bool> check)
+        {
+            bool matched;
+            try { matched = check(); }
+            catch (Exception ex) { Current?.Failure(ex, "readback"); matched = false; }
+            if (Current != null) Current.Verification = matched ? "readback_matched" : "readback_failed";
+            if (!matched) throw new JobException("OUTCOME_UNCERTAIN", "Change submitted but readback failed. Inspect the target before retrying.");
+        }
+        internal void Apply(JobSnapshot s)
+        {
+            s.EngineMs = EngineMs; s.SetupMs = SetupMs; s.ScriptMs = ScriptMs; s.CommitMs = CommitMs;
+            s.ExceptionType = ExceptionType; s.FailureStage = FailureStage; s.Verification = Verification;
+            s.TransactionsBefore = TransactionsBefore; s.TransactionsAfter = TransactionsAfter;
+        }
     }
 
     public sealed class JobException : Exception
@@ -64,7 +111,8 @@ namespace BimOnMcpShared
         // The starter runs on the host thread. Its completion may arrive later from an
         // evaluation event; retain the execution reservation without blocking that thread.
         public JobSnapshot SubmitAsync(string operation, string documentId, string fingerprint,
-            string? key, DateTime deadline, Func<T, Task<string>> work)
+            string? key, DateTime deadline, Func<T, Task<string>> work,
+            string? sourceTool = null, bool? testRun = null, int? startDeadlineSeconds = null)
         {
             lock (_gate)
             {
@@ -81,7 +129,10 @@ namespace BimOnMcpShared
                 if (_jobs.Count >= _historyLimit) throw new JobException("HISTORY_FULL", "Session result capacity reached; existing results remain available.");
                 var entry = new Entry { Deadline = deadline, Work = work, Fingerprint = fingerprint,
                     State = new JobSnapshot { JobId = _instanceId + ":" + Guid.NewGuid().ToString("N"),
-                        Operation = operation, DocumentId = documentId, CreatedUtc = _now() } };
+                        Operation = operation, DocumentId = documentId, CreatedUtc = _now(),
+                        DeadlineUtc = deadline, StartDeadlineSeconds = startDeadlineSeconds, TestRun = testRun,
+                        SourceTool = sourceTool == "submit_job" || sourceTool == "get_query_options" || sourceTool == "query_elements"
+                            ? sourceTool : operation } };
                 _jobs.Add(entry.State.JobId, entry);
                 if (!string.IsNullOrEmpty(key)) _keys.Add(key!, entry);
                 _pending.Enqueue(entry);
@@ -112,6 +163,23 @@ namespace BimOnMcpShared
         }
         public bool HasPending { get { lock (_gate) { SweepPending(); return _pending.Count != 0; } } }
 
+        // Bound synchronous draining so a burst cannot starve the host UI.
+        // An asynchronous job retains the reservation: ExecuteNext then returns false.
+        public int ExecuteAvailable(T context, int maxJobs = 8, int maxMilliseconds = 50)
+        {
+            if (maxJobs < 1 || maxMilliseconds < 1) throw new ArgumentOutOfRangeException();
+            var elapsed = Stopwatch.StartNew();
+            int count = 0;
+            while (count < maxJobs && elapsed.ElapsedMilliseconds < maxMilliseconds && ExecuteNext(context))
+                count++;
+            return count;
+        }
+
+        public bool CanExecutePending
+        {
+            get { lock (_gate) { SweepPending(); return !_stopped && !_executing && _pending.Count > 0; } }
+        }
+
         public bool ExecuteNext(T context)
         {
             Entry e;
@@ -120,10 +188,18 @@ namespace BimOnMcpShared
             {
                 if (_executing || _stopped) return false;
                 SweepPending();
-                if (_pending.Count == 0) return false;
-                e = _pending.Dequeue(); _executing = true;
-                work = e.Work!;
-                e.State.Status = "running"; e.State.StartedUtc = _now(); Emit(e);
+                // Check the very same timestamp that is recorded as the start, including after a slow sweep.
+                while (true)
+                {
+                    if (_pending.Count == 0) return false;
+                    e = _pending.Dequeue();
+                    var start = _now();
+                    if (start >= e.Deadline) { ExpireBeforeStart(e); continue; }
+                    _executing = true;
+                    work = e.Work!;
+                    e.State.Status = "running"; e.State.StartedUtc = start; Emit(e);
+                    break;
+                }
             }
             _ = CompleteAsync(e, work, context);
             return true;
@@ -132,11 +208,16 @@ namespace BimOnMcpShared
         private async Task CompleteAsync(Entry e, Func<T, Task<string>> work, T context)
         {
             string? result = null, code = null;
+            var previous = JobDiagnostics.Current;
+            var diagnostics = new JobDiagnostics();
+            JobDiagnostics.Slot.Value = diagnostics;
             try { result = await work(context).ConfigureAwait(false); }
             catch (JobException ex) { code = ex.Code; result = ex.Message; }
-            catch (Exception ex) { code = "EXECUTION_FAILED"; result = ex.GetType().Name + ": " + ex.Message; }
+            catch (Exception ex) { diagnostics.Failure(ex, "host"); code = "EXECUTION_FAILED"; result = ex.GetType().Name + ": " + ex.Message; }
+            finally { JobDiagnostics.Slot.Value = previous; }
             lock (_gate)
             {
+                diagnostics.Apply(e.State);
                 _executing = false;
                 if (!e.State.IsTerminal)
                     Finish(e, code == null ? "succeeded" : code == "OUTCOME_UNCERTAIN" ? "unknown" : "failed", code, result);
@@ -172,7 +253,11 @@ namespace BimOnMcpShared
         }
         private void Expire(Entry e)
         {
-            if (e.State.Status == "queued" && _now() >= e.Deadline) Finish(e, "expired", "START_DEADLINE_EXCEEDED", null);
+            if (e.State.Status == "queued" && _now() >= e.Deadline) ExpireBeforeStart(e);
+        }
+        private void ExpireBeforeStart(Entry e)
+        {
+            Finish(e, "expired", "START_DEADLINE_EXCEEDED", "The host did not start this job before its start deadline; no work was executed. Close modal dialogs or finish the active command, bring the host to an idle state, then explicitly retry if needed.");
         }
         private void SweepPending()
         {

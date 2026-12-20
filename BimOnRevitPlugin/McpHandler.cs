@@ -10,7 +10,7 @@ namespace BimOnRevitPlugin
     {
         public JobQueue<UIApplication> Jobs { get; }
         public McpHandler(string instanceId) { Jobs = new JobQueue<UIApplication>(instanceId); }
-        public void Execute(UIApplication app) => Jobs.ExecuteNext(app);
+        public void Execute(UIApplication app) => Jobs.ExecuteAvailable(app);
 
         public string GetName() => "BimOn Revit MCP Handler";
     }

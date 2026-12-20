@@ -22,6 +22,9 @@ namespace BimOnRevitPlugin
             internal string? Key;
             internal bool Async;
             internal DateTime Deadline;
+            internal int StartSeconds;
+            internal string? SourceTool;
+            internal bool? TestRun;
             internal int WaitMilliseconds;
             internal JObject Arguments = new JObject();
             internal JObject? DynamoTarget;
@@ -45,6 +48,9 @@ namespace BimOnRevitPlugin
                 DynamoBridge.PollEvaluation();
                 try { _session.Refresh(ui); } catch { /* Next idle retries; execution validates independently. */ }
                 WakeQueue();
+                // Continue the idle session only while runnable work is waiting.
+                // Default Idling can otherwise stop recurring when the user is inactive.
+                if (_handler?.Jobs.CanExecutePending == true) e.SetRaiseWithoutDelay();
             }
         }
         private static void WakeQueue()
@@ -84,6 +90,8 @@ namespace BimOnRevitPlugin
                     return JobResponse(tool == "get_job" ? _handler!.Jobs.Get(id) : _handler!.Jobs.Cancel(id), true);
                 }
                 bool async = tool == "submit_job";
+                string sourceTool = request["bimonTool"]?.ToString() ?? tool;
+                bool? testRun = (bool?)request["bimonTest"];
                 var control = args;
                 if (async)
                 {
@@ -107,9 +115,11 @@ namespace BimOnRevitPlugin
                     string documentId = _session.CaptureTarget(control["documentId"]?.ToString());
                     var fingerprintArgs = (JObject)args.DeepClone();
                     foreach (var k in new[] { "targetInstanceId", "documentId", "idempotencyKey", "timeoutSeconds", "startDeadlineSeconds" }) fingerprintArgs.Remove(k);
+                    int startSeconds = Bounded(control, "startDeadlineSeconds", 25, 300);
                     _request.Value = new RequestOptions { Operation = tool, DocumentId = documentId, Async = async,
                         Key = tool == "save_script" ? null : control["idempotencyKey"]?.ToString(),
-                        Deadline = DateTime.UtcNow.AddSeconds(Bounded(control, "startDeadlineSeconds", 25, 300)),
+                        Deadline = DateTime.UtcNow.AddSeconds(startSeconds), StartSeconds = startSeconds,
+                        SourceTool = sourceTool, TestRun = testRun,
                         WaitMilliseconds = Bounded(control, "timeoutSeconds", 25, 25) * 1000,
                         Arguments = (JObject)args.DeepClone(),
                         DynamoTarget = _session.Snapshot()["dynamo"] as JObject,
@@ -150,7 +160,7 @@ namespace BimOnRevitPlugin
                     finally { _session.Refresh(ui); }
                     if (IsFailureText(text)) throw new JobException("OPERATION_FAILED", text);
                     return Task.FromResult(text);
-                });
+                }, options.SourceTool, options.TestRun, options.StartSeconds);
             WakeQueue();
             if (!options.Async && !submitted.IsTerminal)
             {

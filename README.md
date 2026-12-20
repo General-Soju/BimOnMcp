@@ -1,8 +1,20 @@
-> **1.1.4 (2026-11-26):** New-PC registration for Claude Desktop, Claude Code CLI and Codex CLI/Desktop. Includes independent client error handling, backups, diagnostics and a Start-menu repair action. [Download](https://github.com/General-Soju/BimOnMcp/releases/tag/v1.1.4). [Validation and limitations](docs/RELEASE_1.1.4_20261126.md).
-
 # BimOn MCP
 
-## AI client support (1.1.4)
+[**Download BimOnMcp_Setup_v1.2.0.exe**](https://github.com/General-Soju/BimOnMcp/releases/download/v1.2.0/BimOnMcp_Setup_v1.2.0.exe) · [SHA-256](https://github.com/General-Soju/BimOnMcp/releases/download/v1.2.0/BimOnMcp_Setup_v1.2.0.exe.sha256) · [Release notes](https://github.com/General-Soju/BimOnMcp/releases/tag/v1.2.0)
+
+## 1.2.0 · 2026-12-20
+
+AutoCAD and Navisworks now describe script transaction ownership explicitly. AutoCAD checks transaction counts before and after scripts. A mismatch requires manual inspection. The bridge never replays interrupted writes. Dedicated parameter, entity and clash edits check the stored value in the current document. A successful readback does not guarantee a disk save.
+
+Local job logs in `%LOCALAPPDATA%\BimOnAI\logs\<product>-jobs` use schema 2. They separate the original tool from the host operation, record the effective start deadline, stage timings and diagnostic categories, and omit script and result text. Set `BIMON_TEST_RUN=1` on the bridge for synthetic tests. Missing labels indicate unknown provenance. On startup, recent unfinished records from exited hosts are marked unknown. Inspect the document before retrying. Older inactive files are pruned after seven UTC days. See [installation guide](INSTALL_GUIDE.md).
+
+[1.2.0 changes and live verification](docs/RELEASE_1.2.0.md)
+
+### Previous version
+
+> **1.1.4 (2026-11-26):** New-PC registration for Claude Desktop, Claude Code CLI and Codex CLI/Desktop. Includes independent client error handling, backups, diagnostics and a Start-menu repair action. [Download](https://github.com/General-Soju/BimOnMcp/releases/tag/v1.1.4). [Validation and limitations](docs/RELEASE_1.1.4_20261126.md).
+
+## AI client support (1.2.0)
 
 > **The current BimOn installer does not connect ordinary ChatGPT web/app chats through apps or plugins.** It registers local STDIO MCP servers for the clients below; it does not install a ChatGPT account plugin or a remote MCP gateway/authentication service.
 
@@ -104,9 +116,15 @@ restart the selected Claude / Codex app.
 | AutoCAD bundle | `%AppData%\Autodesk\ApplicationPlugins\BimOnAcadPlugin.bundle\` |
 | AI client config | Claude Desktop JSON + Claude Code `~\.claude.json` + Codex `~\.codex\config.toml` (selected clients, existing settings preserved) |
 
+### AutoCAD diagnostics in 1.2.0
+
+Version 1.2.0 adds **`BIMON`** as an alias for **`BIMONAI`** and **`BIMONDIAG`** to report initialization state, loaded DLL path/version, runtime, palette/pipe-task state and the latest error. Startup/palette/Idle failures are reported in the command history when an editor is available and in local rolling logs. See [new diagnostics and log location](INSTALL_GUIDE.md#updated-source-bimon-and-bimondiag).
+
+Users of 1.1.4 can upgrade to 1.2.0 to enable the alias and diagnostics.
+
 ### Open the AutoCAD palette
 
-In AutoCAD (including Electrical), open a drawing and enter **`BIMONAI`** at the command line. The command is **not `BIMON`**. The current plugin does not add a ribbon button, and the **BimOn AI Scripts** palette is initially hidden. Run `BIMONAI` again to toggle it closed/open.
+In AutoCAD (including Electrical), open a drawing and enter **`BIMONAI`** at the command line. Version 1.2.0 also accepts `BIMON`. The current plugin does not add a ribbon button, and the **BimOn AI Scripts** palette is initially hidden. Run `BIMONAI` again to toggle it closed/open.
 
 If `BIMONAI` is unknown or the palette does not appear, follow the [AutoCAD loading diagnostics](INSTALL_GUIDE.md#autocad-loading-diagnostics). A green connection indicator means that instance is the active MCP target; it does not by itself prove an AI-to-MCP request succeeded.
 

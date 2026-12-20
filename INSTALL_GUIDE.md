@@ -9,7 +9,7 @@
 
 ## Install (recommended — installer)
 1. **Close** Revit, Navisworks, AutoCAD **and** the Claude / Codex clients using BimOn.
-2. Run **`BimOnMcp_Setup_v1.1.4.exe`** as a **normal user** (NOT “Run as administrator”). Download it from [GitHub release 1.1.4](https://github.com/General-Soju/BimOnMcp/releases/tag/v1.1.4), together with its SHA-256 checksum.
+2. Run **`BimOnMcp_Setup_v1.2.0.exe`** as a **normal user** (NOT “Run as administrator”). Check the version and SHA-256 checksum against the corresponding [GitHub release](https://github.com/General-Soju/BimOnMcp/releases/tag/v1.2.0).
    - Running elevated installs into the wrong account’s `%AppData%` and the MCP won’t be found.
 3. Accept the MIT license, pick components (Revit / Navisworks / AutoCAD), install.
 4. Select the AI clients to register. The installer merges their MCP configurations, preserving existing settings.
@@ -29,7 +29,7 @@ For a read-only diagnostic, run the installed bridge with `--register-clients --
 - In the supported Claude / local Codex client, the tools `BimOn-Revit`, `BimOn-Navisworks`, `BimOn-AutoCAD` should be available.
 - **Revit:** open a document, then **Add-Ins ▸ BimOn**.
 - **Navisworks:** use **Tool Add-ins** to open BimOn.
-- **AutoCAD / Electrical:** open a drawing and enter **`BIMONAI`** at the command line. There is no BimOn ribbon button in the current plugin. The palette starts hidden; `BIMONAI` toggles it open/closed. `BIMON` is not a registered command.
+- **AutoCAD / Electrical:** open a drawing and enter **`BIMONAI`** at the command line. There is no BimOn ribbon button in the current plugin. The palette starts hidden; `BIMONAI` toggles it open/closed. Version 1.2.0 also accepts `BIMON`.
 - In the palette, the top bar shows connection status; click **연결 / Connect** to make that instance the MCP target.
 - Ask the AI client, e.g. *“Revit 문서 제목 알려줘”* or *“list all windows”*.
 
@@ -72,7 +72,7 @@ Control Panel ▸ Programs ▸ **BimOn MCP** ▸ Uninstall. Remove the MCP entri
 
 ### AutoCAD loading diagnostics
 
-1. Open a drawing and enter **`BIMONAI`**. Do not use `BIMON` or rely on a ribbon button appearing.
+1. Open a drawing and enter **`BIMONAI`**. On 1.2.0, `BIMON` is also supported. Run `BIMONDIAG` for loading details.
 2. If `BIMONAI` is an unknown command, run **`NETLOAD`** and select the installed assembly:
    ```text
    %APPDATA%\Autodesk\ApplicationPlugins\BimOnAcadPlugin.bundle\Contents\BimOnAcadPlugin.dll
@@ -85,3 +85,26 @@ Control Panel ▸ Programs ▸ **BimOn MCP** ▸ Uninstall. Remove the MCP entri
 If duplicate installations are suspected, inspect the bundle locations under `%APPDATA%` and `%PROGRAMDATA%\Autodesk\ApplicationPlugins`; include the paths in your report before removing files. The current installer has cleanup for the older ProgramData BimOn bundle.
 
 The 2026-12-03 Electrical 2027 check confirmed loading and palette toggling after user approval. It did not reproduce the reporter's exact v1.0.0 installation or verify an end-to-end AI/MCP request. [Issue #1](https://github.com/General-Soju/BimOnMcp/issues/1).
+
+
+### Updated source: BIMON and BIMONDIAG
+
+Version 1.2.0 includes the commands below. On 1.1.4 use BIMONAI.
+
+| Command in the updated build | Purpose |
+|---|---|
+| `BIMON` | Alias for `BIMONAI`; toggles the same palette |
+| `BIMONAI` | Existing palette command, retained for compatibility |
+| `BIMONDIAG` | Reports plugin/runtime version, DLL path, initialization/palette state, active target, pipe-task states, last error and logging failures |
+
+Logs are local to the Autodesk PC:
+
+```text
+%LOCALAPPDATA%\BimOnAI\Logs\AutoCAD\BimOnAcad-<PID>.log
+```
+
+Each process keeps an active file (about 1 MiB) plus two rotated backups (`.log.1`, `.log.2`). Entries have UTC timestamps, operation stages and exception details, including inner exceptions (very large records are truncated). Repeated Idle errors are reported at most once per 30 seconds; `BIMONDIAG` retains the latest error and shows the suppression count. Errors from pipe worker termination go to the file, never to AutoCAD APIs on a worker thread. Individual request/script errors still use the existing MCP/job result mechanism; this is not a complete audit of every transport/request failure.
+
+If the log folder cannot be written, the command output reports the logging failure and retains the original error in memory. With no drawing/editor available, open a drawing and run `BIMONDIAG` to see the state. No script source, model output or request body is deliberately added to these diagnostics; exception messages and DLL paths can still contain local/user details, so review logs before sharing.
+
+A failed palette construction is discarded, so a later `BIMON`/`BIMONAI` invocation can retry. If initialization failed, correct the cause shown by `BIMONDIAG` and restart AutoCAD. The new bootstrap catches failures after the plugin entry point is reached; it cannot log an assembly/security/runtime rejection that prevents loading the plugin itself. If neither the command nor a log exists, use `NETLOAD` and F2 command history as described above.

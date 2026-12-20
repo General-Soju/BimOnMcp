@@ -309,7 +309,9 @@ namespace BimOnRevitPlugin
                         preamble: needPreamble ? RevitPreamble : null);
                     if (r.Success)
                     {
+                        var timer = System.Diagnostics.Stopwatch.StartNew();
                         var status = tx.Commit();
+                        if (JobDiagnostics.Current != null) JobDiagnostics.Current.CommitMs = timer.Elapsed.TotalMilliseconds;
                         if (status != TransactionStatus.Committed)
                             throw new JobException("TRANSACTION_NOT_COMMITTED", "Transaction returned " + status + "; inspect Revit before retrying.");
                     }
@@ -589,6 +591,18 @@ namespace BimOnRevitPlugin
             if (!ok) { tx.RollBack(); throw new JobException("PARAMETER_SET_FAILED", "Value conversion or parameter update failed."); }
             var committed = tx.Commit();
             if (committed != TransactionStatus.Committed) throw new JobException("TRANSACTION_NOT_COMMITTED", "Transaction returned " + committed + ". Inspect Revit before retrying.");
+            JobDiagnostics.Readback(() =>
+            {
+                var current = doc.GetElement(ids.First())?.get_Parameter(p.Definition);
+                return current != null && (current.StorageType switch
+                {
+                    StorageType.String => (current.AsString() ?? "") == val,
+                    StorageType.Double => double.TryParse(val, System.Globalization.NumberStyles.Any,
+                        System.Globalization.CultureInfo.InvariantCulture, out double target) && Math.Abs(current.AsDouble() - target) <= 1e-9,
+                    StorageType.Integer => int.TryParse(val, out int targetInt) && current.AsInteger() == targetInt,
+                    _ => false
+                });
+            });
             return $"'{pname}' = '{val}' updated";
         }
 

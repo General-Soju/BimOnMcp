@@ -49,6 +49,9 @@ def check(bridge, target, version):
         mutations = {"execute_script", "execute_saved_script", "save_script", "delete_script",
                      "submit_job", "cancel_job", "set_entity_property" if target == "autocad" else "approve_clash"}
         catalog = by_id[3]["result"]["tools"]
+        desc = next(t["description"] for t in catalog if t["name"] == "execute_script")
+        assert "automatically wrapped" not in desc
+        assert ("Dispose" in desc if target == "autocad" else "No automatic transaction" in desc)
         assert len(catalog) == (25 if target == "autocad" else 23)
         assert mutations <= names
         for tool in catalog:

@@ -5,6 +5,7 @@ using System.Text;
 using Autodesk.Navisworks.Api;
 using Autodesk.Navisworks.Api.Clash;
 using Newtonsoft.Json.Linq;
+using BimOnMcpShared;
 
 namespace BimOnNavisPlugin
 {
@@ -79,15 +80,25 @@ namespace BimOnNavisPlugin
                 if (tests.Count != 1) return "[Error] Test not found or ambiguous; use its GUID.";
                 var items = ClashItems(tests[0]).Where(i => ClashMatch(i, resultSelector)).ToList();
                 if (items.Count != 1) return "[Error] Clash not found or ambiguous; use its GUID. Nothing changed.";
+                var testId = tests[0].Guid;
+                var itemId = items[0].Guid;
+                string label = items[0].DisplayName;
 #if NAVIS_2026_PLUS
                 using (var actor = new Assignee("BimOn MCP"))
                     clash.TestsData.TestsEditResultStatus((IClashResult)items[0], status, actor);
 #else
                 clash.TestsData.TestsEditResultStatus((IClashResult)items[0], status);
 #endif
-                return $"'{items[0].DisplayName}' id={items[0].Guid} → {status} processed";
+                JobDiagnostics.Readback(() =>
+                {
+                    var refreshed = ClashTests(clash.TestsData.Value.TestsRoot).Single(t => t.Guid == testId);
+                    var match = ClashItems(refreshed).Single(item => item.Guid == itemId);
+                    return ((IClashResult)match).Status == status;
+                });
+                return $"'{label}' id={itemId} → {status} processed";
             }
-            catch (Exception ex) { return "[Error] Clash update failed: " + ex.Message; }
+            catch (JobException) { throw; }
+            catch (Exception ex) { JobDiagnostics.Current?.Failure(ex, "clash"); return "[Error] Clash update failed: " + ex.Message; }
         }
     }
 }

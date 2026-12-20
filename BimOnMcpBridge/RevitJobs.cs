@@ -72,6 +72,9 @@ namespace BimOnMcpBridge
             var parameters = request["params"] as JObject ?? new JObject();
             string tool = parameters["name"]?.ToString() ?? "";
             var args = parameters["arguments"] as JObject ?? new JObject();
+            // Diagnostics are attached outside tool arguments, never included in job fingerprints.
+            request["bimonTool"] = tool;
+            request["bimonTest"] = Environment.GetEnvironmentVariable("BIMON_TEST_RUN") == "1";
             if (_target == "revit" && RevitQuery.IsTool(tool)) {
                 parameters = RevitQuery.Translate(tool, args);
                 tool = parameters["name"]!.ToString();

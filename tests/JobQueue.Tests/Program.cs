@@ -20,6 +20,18 @@ internal static class Tests
     static JobSnapshot Add(JobQueue<int> q, string name, Func<int, string> work, string? key = null) => q.Submit(name, "doc-A", name, key, DateTime.UtcNow.AddMinutes(1), work);
     static async Task Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--inflight-child")
+        {
+            using var self = Process.GetCurrentProcess();
+            string instance = self.Id + "-" + self.StartTime.ToUniversalTime().Ticks;
+            using var audit = new JobAudit(args[1], instance);
+            var queue = new JobQueue<int>(instance);
+            queue.Changed += audit.Record;
+            var stalled = new TaskCompletionSource<string>();
+            queue.SubmitAsync("execute_script", "doc", "fp", null, DateTime.UtcNow.AddMinutes(1), _ => stalled.Task);
+            queue.ExecuteNext(0);
+            Environment.Exit(17); // Deliberately skip Stop/Dispose in this test process only.
+        }
         if (args.Length == 3 && args[0] == "--storage-writer")
         {
             for (int n = 0; n < 5; n++)
@@ -29,6 +41,26 @@ internal static class Tests
                     { Thread.Sleep(50); } // Busy is rejected before any file mutation; safe to retry.
             return;
         }
+        Case("bounded drain executes a burst without another host wake", () =>
+        {
+            var q = new JobQueue<int>("drain"); int count = 0;
+            for (int i = 0; i < 10; i++) Add(q, "read" + i, _ => { count++; return "ok"; });
+            Check(q.ExecuteAvailable(0, 8, 1000) == 8 && count == 8, "drain bound or burst lost");
+            Check(q.CanExecutePending, "remaining jobs must request another idle callback");
+            Check(q.ExecuteAvailable(0, 8, 1000) == 2 && !q.CanExecutePending, "remaining jobs stranded");
+        });
+        Case("drain does not overlap asynchronous work or execute expired jobs", () =>
+        {
+            var now = DateTime.UtcNow;
+            var q = new JobQueue<int>("drain", now: () => now);
+            var pending = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            q.SubmitAsync("async", "doc", "a", null, now.AddMinutes(1), _ => pending.Task);
+            var stale = q.Submit("stale", "doc", "b", null, now.AddSeconds(1), _ => throw new Exception("must not run"));
+            Check(q.ExecuteAvailable(0) == 1 && !q.CanExecutePending, "async reservation lost");
+            now = now.AddSeconds(2);
+            Check(q.Get(stale.JobId).Status == "expired" && q.Get(stale.JobId).StartedUtc == null, "expired job executed");
+            pending.SetResult("ok");
+        });
         Case("script storage mutex preserves concurrent process writes", () =>
         {
             string root = Path.Combine(Path.GetTempPath(), "BimOnStorageProcesses-" + Guid.NewGuid().ToString("N"));
@@ -213,6 +245,76 @@ internal static class Tests
                 string text = File.ReadAllText(Directory.GetFiles(dir).Single());
                 Check(!text.Contains("PRIVATE_MODEL_INFORMATION") && !text.Contains("Result\""), "payload leaked to audit");
                 Check(text.Split('\n').Count(x => x.Length > 0) == 3, "missing state records");
+            }
+            finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
+        });
+        Case("v1.2 deadline crossed between queue sweep and actual start", () =>
+        {
+            DateTime t = DateTime.UtcNow;
+            int calls = 0;
+            var queue = new JobQueue<int>("host", now: () => ++calls >= 4 ? t.AddSeconds(25) : t);
+            var j = queue.Submit("write", "doc", "fp", null, t.AddSeconds(25), _ => throw new Exception("late write"));
+            Check(!queue.ExecuteNext(1) && queue.Get(j.JobId).Status == "expired", "started at deadline");
+        });
+        Case("v1.2 origin, timing, verification and isolated execution diagnostics", () =>
+        {
+            var q = new JobQueue<int>("host");
+            var j = q.SubmitAsync("execute_script", "doc", "a", null, DateTime.UtcNow.AddSeconds(60), _ =>
+            {
+                JobDiagnostics.Current!.EngineMs = 1;
+                JobDiagnostics.Readback(() => true);
+                return Task.FromResult("ok");
+            }, "query_elements", true, 60);
+            q.ExecuteNext(1);
+            var s = q.Get(j.JobId);
+            Check(s.SourceTool == "query_elements" && s.TestRun == true && s.StartDeadlineSeconds == 60 &&
+                s.QueueMs.HasValue && s.ExecutionMs.HasValue && s.EngineMs == 1 && s.Verification == "readback_matched", "metadata");
+            var bad = Add(q, "write", _ => { JobDiagnostics.Readback(() => false); return "never"; });
+            q.ExecuteNext(1);
+            var b = q.Get(bad.JobId);
+            Check(b.Status == "unknown" && b.Verification == "readback_failed" && !b.EngineMs.HasValue && JobDiagnostics.Current == null, "verification leak");
+        });
+        Case("v1.2 crash recovery is idempotent and skips live hosts", () =>
+        {
+            using var self = Process.GetCurrentProcess();
+            string live = self.Id + "-" + self.StartTime.ToUniversalTime().Ticks;
+            string dead = self.Id + "-1"; // same PID but definitely a different process start
+            var dir = Path.Combine(Path.GetTempPath(), "BimOnJobTests-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                foreach (var id in new[] {live, dead})
+                {
+                    using var audit = new JobAudit(dir, id);
+                    var q = new JobQueue<int>(id);
+                    q.Changed += audit.Record;
+                    var stall = new TaskCompletionSource<string>();
+                    q.SubmitAsync("write", "doc", "fp", null, DateTime.UtcNow.AddMinutes(1), _ => stall.Task);
+                    q.ExecuteNext(0);
+                    Check(File.ReadAllText(Directory.GetFiles(dir,"*-" + id + ".jsonl").Single()).Contains("running"), "missing in-flight record");
+                }
+                for (int n=0; n<2; n++) { using var recover = new JobAudit(dir, "new"); }
+                string log = File.ReadAllText(Directory.GetFiles(dir,"*-" + dead + ".jsonl").Single());
+                Check(log.Split(new[] {"HOST_EXITED_INCOMPLETE"}, StringSplitOptions.None).Length == 2, "recovery count");
+                Check(!File.ReadAllText(Directory.GetFiles(dir,"*-" + live + ".jsonl").Single()).Contains("HOST_EXITED"), "active session touched");
+            }
+            finally { Directory.Delete(dir, true); }
+        });
+        Case("v1.2 real child exit preserves running and reconciles to unknown", () =>
+        {
+            var dir = Path.Combine(Path.GetTempPath(), "BimOnJobTests-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                string exe = Process.GetCurrentProcess().MainModule!.FileName;
+                string prefix = Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
+                    ? "\"" + typeof(Tests).Assembly.Location + "\" " : "";
+                using var child = Process.Start(new ProcessStartInfo(exe, prefix + "--inflight-child \"" + dir + "\"")
+                    { UseShellExecute = false, CreateNoWindow = true })!;
+                Check(child.WaitForExit(15000) && child.ExitCode == 17, "fixture failure");
+                var file = Directory.GetFiles(dir).Single();
+                Check((string?)JObject.Parse(File.ReadLines(file).Last())["Status"] == "running", "in-flight state lost");
+                using var audit = new JobAudit(dir, "new");
+                var last = JObject.Parse(File.ReadLines(file).Last());
+                Check((string?)last["Status"] == "unknown" && (string?)last["ErrorCode"] == "HOST_EXITED_INCOMPLETE", "unknown not recorded");
             }
             finally { if (Directory.Exists(dir)) Directory.Delete(dir, true); }
         });
